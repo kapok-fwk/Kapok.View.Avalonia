@@ -7,10 +7,8 @@ namespace ToDoAvaloniaApp.View;
 /// Real DocumentPageCollectionPage, matching WPF's ToDoWpfApp.View.MainPage - superseding this
 /// class's earlier "Phase 1 simplification" as a plain InteractivePage, now that
 /// Kapok.View.Avalonia.Dock's DocumentPageCollectionWindow gives it a real multi-document host to
-/// open into (each OpenXxxAction below routes here automatically once PatchMenuToOpenHere runs -
-/// see DocumentPageCollectionPage.ShowDocumentPage - because HostPage is left unset only when no
-/// DocumentPageCollectionPage exists to receive it; UIOpenPageAction.OpenPage() then falls back to
-/// page.Show(), the plain top-level-window behavior Phase 1 was proving).
+/// open into. The "Main" menu is shown as that window's navigation bar, and core UIMenu sets each
+/// open-page action's HostPage to this page while building it, so its entries open as documents.
 ///
 /// Unlike WPF's version, this does not call an AvaloniaDockViewDomain.FocusDocumentPage-style
 /// method from OnSelectedDocumentPageChanged: DocumentPageCollectionWindow already keeps the active

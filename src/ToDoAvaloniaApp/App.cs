@@ -105,10 +105,7 @@ public class App : Application
             }).Build();
 
         // Verification-only hook (see Program.cs's KAPOK_HEADLESS_SCREENSHOT): lets a headless
-        // screenshot target a page other than MainPage, e.g. "TaskLists" - MainPage's own Base
-        // menu is currently empty by design (its actions target a separate "Main" menu meant for
-        // a navigation-bar surface that doesn't exist until Phase 3's DocumentPageCollectionPage
-        // lands, see MainPage.cs), so it alone can't prove the Ribbon renders real buttons.
+        // screenshot target a page other than MainPage, e.g. "TaskLists".
         // "TaskCard" (Phase 5) shows Tasks like "Tasks" does - TaskCard itself isn't a
         // directly-showable top-level page (CardPage<TEntry> requires an IDataSetView<TEntry>
         // constructor argument DI can't resolve on its own), it's opened automatically by
@@ -225,11 +222,17 @@ public class App : Application
                 Dispatcher.UIThread.RunJobs();
                 AvaloniaHeadlessPlatform.ForceRenderTimerTick();
             }
-            var tasksTabStillRendered = lastOpenedWindow?.GetVisualDescendants().OfType<TextBlock>()
-                .Any(t => t.Text == docTasksPage.Title) ?? false;
+            // Tab strip only: the ribbon of the task lists page has a button captioned "Tasks" too.
+            var tasksTabStillRendered = lastOpenedWindow!.GetVisualDescendants()
+                .OfType<global::Dock.Avalonia.Controls.DocumentTabStrip>().Single()
+                .GetVisualDescendants().OfType<TextBlock>()
+                .Any(t => t.Text == docTasksPage.Title);
             Console.WriteLine($"KAPOK_MAIN_PAGE_DOCKING: afterClose documentPagesCount={mainPage.DocumentPages.Count} " +
                               $"tasksTabStillRendered={tasksTabStillRendered}");
         }
+
+        if (pageTypeName == "MainPageNavigation" && page is MainPage navigationPage)
+            MainPageNavigationVerification.Run(lastOpenedWindow!, navigationPage);
 
         // Phase 7 item 1 verification: switching the page's current list view is a real Kapok
         // feature (WPF's ListPageControl toolbar has a menu for it) and the one thing that

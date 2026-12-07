@@ -63,6 +63,11 @@ public class PageWindow : RibbonWindow
         // windows) - so this wraps the window's whole content in one explicitly, rather than
         // leaving every popup-using control (LookupComboBox now, ContextMenu/Flyout/ToolTip
         // later) to silently fail only inside Ribbon-hosted windows.
+        var layout = new DockPanel { LastChildFill = true };
+        if (HasOkButton)
+            layout.Children.Add(new Grid { Height = 33, [DockPanel.DockProperty] = Dock.Bottom, Children = { okButton } });
+        layout.Children.Add(BuildPageContentArea());
+
         Content = new VisualLayerManager
         {
             // EnableOverlayLayer defaults to false (unlike EnableAdornerLayer) - confirmed by
@@ -70,15 +75,7 @@ public class PageWindow : RibbonWindow
             // OverlayLayer.GetOverlayLayer keeps returning null even once a VisualLayerManager
             // is actually present in the tree, and popups keep throwing.
             EnableOverlayLayer = true,
-            Child = new DockPanel
-            {
-                LastChildFill = true,
-                Children =
-                {
-                    new Grid { Height = 33, [DockPanel.DockProperty] = Dock.Bottom, Children = { okButton } },
-                    BuildPageContentArea()
-                }
-            }
+            Child = layout
         };
 
         this.Bind(TitleProperty, new Binding(nameof(IPage.Title)));
@@ -100,6 +97,12 @@ public class PageWindow : RibbonWindow
         return content;
     }
 
+    /// <summary>
+    /// Whether the window gets an OK button bound to the page's CloseAction. Read from the
+    /// constructor, so an override must not depend on instance state.
+    /// </summary>
+    protected virtual bool HasOkButton => true;
+
     private bool _keyBindingsAdded;
 
     private void OnDataContextSet()
@@ -113,19 +116,13 @@ public class PageWindow : RibbonWindow
         if (!_keyBindingsAdded)
         {
             _keyBindingsAdded = true;
-            AddDataPageKeyBindings();
+            AddKeyBindings();
         }
     }
 
     /// <summary>
-    /// Protected (not private) so DocumentPageCollectionWindow can rebuild the Ribbon a second time
-    /// after running OnLoadingAction - see that class's own comment on why: RibbonMenuBuilder
-    /// builds statically from whatever Menu[Base].MenuItems holds at DataContextChanged time (its
-    /// own doc comment already calls this out - "does not react to... after the initial build"),
-    /// which for a DocumentPageCollectionPage host is before OnLoading() has run (OnLoadingAction
-    /// only fires from Initialized, which happens later than DataContext being set), so a page like
-    /// MainPage that replaces its own Base tab from OnLoading() (matching WPF's identical pattern)
-    /// would otherwise show the pre-OnLoading tab forever.
+    /// Builds a new Ribbon from the page's Base menu. The result is static, so a window whose menu
+    /// changes later (DocumentPageCollectionWindow) calls this again.
     /// </summary>
     protected void RebuildRibbon()
     {
@@ -143,25 +140,26 @@ public class PageWindow : RibbonWindow
     /// card page doesn't declare (e.g. EditEntryAction) simply never resolve at runtime, same as
     /// an unresolved WPF binding would - not worth two near-duplicate window classes to avoid.
     /// </summary>
-    private void AddDataPageKeyBindings()
+    protected virtual void AddKeyBindings()
     {
-        void Bind(string gesture, string actionPath)
-        {
-            KeyBindings.Add(new KeyBinding
-            {
-                Gesture = KeyGesture.Parse(gesture),
-                [!KeyBinding.CommandProperty] = new Binding(actionPath) { Converter = new IActionToICommandConverter(), Source = DataContext }
-            });
-        }
+        AddKeyBinding("Escape", nameof(IPage.CloseAction));
+        AddKeyBinding("Ctrl+W", nameof(IPage.CloseAction));
+        AddKeyBinding("Ctrl+S", "SaveDataAction");
+        AddKeyBinding("F5", "RefreshAction");
+        AddKeyBinding("Ctrl+N", "CreateNewEntryAction");
+        AddKeyBinding("Ctrl+Delete", "DeleteEntryAction");
+        AddKeyBinding("F2", "EditEntryAction");
+        AddKeyBinding("Ctrl+Shift+F", "ToggleFilterVisibleAction");
+        AddKeyBinding("Ctrl+E", "ExportAsExcelSheetAction");
+    }
 
-        Bind("Escape", nameof(IPage.CloseAction));
-        Bind("Ctrl+W", nameof(IPage.CloseAction));
-        Bind("Ctrl+S", "SaveDataAction");
-        Bind("F5", "RefreshAction");
-        Bind("Ctrl+N", "CreateNewEntryAction");
-        Bind("Ctrl+Delete", "DeleteEntryAction");
-        Bind("F2", "EditEntryAction");
-        Bind("Ctrl+Shift+F", "ToggleFilterVisibleAction");
-        Bind("Ctrl+E", "ExportAsExcelSheetAction");
+    /// <summary>Binds a gesture to an action property of the current DataContext.</summary>
+    protected void AddKeyBinding(string gesture, string actionPath)
+    {
+        KeyBindings.Add(new KeyBinding
+        {
+            Gesture = KeyGesture.Parse(gesture),
+            [!KeyBinding.CommandProperty] = new Binding(actionPath) { Converter = new IActionToICommandConverter(), Source = DataContext }
+        });
     }
 }

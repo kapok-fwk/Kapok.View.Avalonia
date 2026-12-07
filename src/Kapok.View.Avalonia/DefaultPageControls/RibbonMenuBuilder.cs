@@ -3,8 +3,12 @@ using System.Reflection;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Data;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using AvaloniaUI.Ribbon;
+using AvaloniaUI.Ribbon.Contracts;
+using AvaloniaUI.Ribbon.Models;
 using AvaloniaUI.Ribbon.Desktop;
 using Kapok.View.Avalonia.ValueConverter;
 
@@ -57,17 +61,56 @@ public static class RibbonMenuBuilder
                 BindIsVisible(ribbonGroup, groupItem);
                 SetKeyTip(ribbonGroup, groupItem.RibbonKeyTip);
 
-                foreach (var leaf in groupItem.SubMenuItems)
-                {
-                    var control = BuildLeaf(leaf);
-                    if (control != null)
-                        ribbonGroup.Items.Add(control);
-                }
+                AddLeaves(ribbonGroup, groupItem);
 
                 ribbonTab.Groups.Add(ribbonGroup);
             }
 
             ribbon.Tabs.Add(ribbonTab);
+        }
+    }
+
+    /// <summary>
+    /// Adds a group's controls in menu order, as in WPF: large ones side by side, and each run of
+    /// consecutive medium ones in a RibbonGroupTriple, which stacks them in columns of three.
+    ///
+    /// They go into one row of our own: the group's wrap panel placed large buttons at differing
+    /// heights and wrapped a stack underneath them. The price is that the library no longer shrinks
+    /// single buttons when the window gets narrow.
+    /// </summary>
+    private static void AddLeaves(RibbonGroupBox ribbonGroup, UIMenuItem groupItem)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        ribbonGroup.Items.Add(row);
+
+        RibbonGroupTriple? stack = null;
+
+        foreach (var leaf in groupItem.SubMenuItems)
+        {
+            var control = BuildLeaf(leaf);
+            if (control == null)
+                continue;
+
+            if (control is IRibbonControl { MaxSize: RibbonControlSize.Medium })
+            {
+                if (stack == null)
+                {
+                    stack = new RibbonGroupTriple
+                    {
+                        MinimumSize = RibbonControlSize.Medium,
+                        MaximumSize = RibbonControlSize.Medium
+                    };
+                    row.Children.Add(stack);
+                }
+
+                stack.Children.Add(control);
+            }
+            else
+            {
+                stack = null;
+                control.VerticalAlignment = VerticalAlignment.Top;
+                row.Children.Add(control);
+            }
         }
     }
 
@@ -196,8 +239,41 @@ public static class RibbonMenuBuilder
         return dropDown;
     }
 
+    /// <summary>
+    /// A large control gets room for its caption. Locks a secondary action (ImageIsBig == false) to medium size: small icon beside the caption,
+    /// which AddLeaves stacks up to three high. Without this the control stays large, where
+    /// only the large icon is shown - and such an action gets none.
+    /// </summary>
+    private static void SetSize(Control control, bool? imageIsBig)
+    {
+        if (control is not IRibbonControl ribbonControl)
+            return;
+
+        if (imageIsBig != false)
+        {
+            // The theme's 9,4 padding leaves too little room for a caption of two lines
+            // ("Export to Excel"): the second one was not shown.
+            if (control is TemplatedControl templated)
+                templated.Padding = new global::Avalonia.Thickness(3, 1);
+            // A plain string is not wrapped by the theme.
+            if (control is ContentControl { Content: string caption } contentControl)
+                contentControl.Content = new TextBlock
+                {
+                    Text = caption,
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center
+                };
+            return;
+        }
+
+        ribbonControl.MinSize = RibbonControlSize.Medium;
+        ribbonControl.MaxSize = RibbonControlSize.Medium;
+    }
+
     private static void SetIcons(Control control, string? image, bool? imageIsBig)
     {
+        SetSize(control, imageIsBig);
+
         if (image == null)
             return;
 
