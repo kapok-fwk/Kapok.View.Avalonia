@@ -2,7 +2,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
 using Avalonia.Controls;
-using Avalonia.Data;
+using Avalonia.Threading;
 using Avalonia.Input;
 using Dock.Avalonia.Controls;
 using Dock.Avalonia.Themes.Fluent;
@@ -12,7 +12,6 @@ using Dock.Model.Core;
 using Dock.Model.Core.Events;
 using Dock.Model.Mvvm;
 using Dock.Model.Mvvm.Controls;
-using Kapok.View.Avalonia.ValueConverter;
 using Kapok.View.Avalonia.Windows;
 
 namespace Kapok.View.Avalonia.Dock;
@@ -59,11 +58,19 @@ public class DocumentPageCollectionWindow : PageWindow
 
     public Factory Factory { get; } = new HostFactory();
 
+    /// <summary>
+    /// A host page's menu of this name is shown as the navigation bar left of the documents.
+    /// </summary>
+    public const string NavigationMenuName = "Main";
+
+    private NavigationBar? _navigationBar;
     private IDock? _documentDock;
     private IDock? _toolDock;
     private readonly Dictionary<IPage, IDocument> _documentByPage = new();
     private DocumentPageCollectionPage? _hostPage;
     private bool _syncingActiveDockable;
+    private INotifyCollectionChanged? _ribbonTabs;
+    private bool _ribbonRebuildPending;
 
     protected override Control BuildPageContentArea()
     {
@@ -100,7 +107,6 @@ public class DocumentPageCollectionWindow : PageWindow
         Factory.ActiveDockableChanged += Factory_ActiveDockableChanged;
 
         DataContextChanged += (_, _) => OnHostDataContextSet();
-        DataContextChanged += (_, _) => AddDocumentCollectionKeyBindingsOnce();
 
         // Unlike PageWindow's own ContentControl+PageContentTemplate (whose Build() wires this - see
         // that class's own comment) and DockPageWindow's single fixed document (whose Context = page
@@ -116,59 +122,38 @@ public class DocumentPageCollectionWindow : PageWindow
         // EndInit() on it) - Page.OnLoadedInternal already tolerates this by calling
         // OnLoadingInternal() itself first when OnLoading hasn't run yet (see its own "makes sure
         // Loading is always called before Load" comment), so Loaded alone is enough to run both.
-        Loaded += (_, _) =>
-        {
-            (DataContext as Page)?.OnLoadedAction.Execute();
-            // Rebuild once more: OnLoading() (e.g. MainPage's own override) may have just replaced
-            // Menu[Base].MenuItems - see RebuildRibbon's own comment on why the first build (done
-            // eagerly from DataContextChanged, before OnLoadingAction/OnLoadedAction ever run) can
-            // be stale here.
-            RebuildRibbon();
-        };
+        Loaded += (_, _) => (DataContext as Page)?.OnLoadedAction.Execute();
 
-        return dockControl;
+        _navigationBar = new NavigationBar { IsVisible = false };
+        DockPanel.SetDock(_navigationBar, global::Avalonia.Controls.Dock.Left);
+
+        return new DockPanel
+        {
+            LastChildFill = true,
+            Children = { _navigationBar, dockControl }
+        };
     }
 
-    private bool _documentCollectionKeyBindingsAdded;
+    /// <summary>
+    /// No OK button: closing this window's page ends the application in a typical main window, and
+    /// WPF's MainPageWindow.xaml has none either.
+    /// </summary>
+    protected override bool HasOkButton => false;
 
     /// <summary>
-    /// DocumentPageCollectionPage exposes its own Current*-prefixed actions (CurrentDocumentSaveDataAction
-    /// etc.) rather than the plain SaveDataAction/RefreshAction/... PageWindow's own
-    /// AddDataPageKeyBindings binds - those simply don't resolve against a DocumentPageCollectionPage
-    /// DataContext and stay inert, same tolerance that method's own doc comment already relies on for
-    /// card pages. This adds the real set, matching WPF's MainPageWindow.xaml Window.InputBindings
-    /// exactly (including its own Ctrl+W -&gt; CloseCurrentDocumentPageAction, which shadows the base
-    /// class's Ctrl+W -&gt; CloseAction - both bindings fire, but CloseAction on a
-    /// DocumentPageCollectionPage closes the whole window, which happens to be harmless here since
-    /// nothing else in this app owns closing it).
+    /// Replaces PageWindow's bindings with the set of WPF's MainPageWindow.xaml. In particular,
+    /// neither Escape nor Ctrl+W may reach the host page's own CloseAction.
     /// </summary>
-    private void AddDocumentCollectionKeyBindingsOnce()
+    protected override void AddKeyBindings()
     {
-        if (_documentCollectionKeyBindingsAdded || DataContext is not DocumentPageCollectionPage)
-            return;
-        _documentCollectionKeyBindingsAdded = true;
-
-        void Bind(string gesture, string actionPath)
-        {
-            KeyBindings.Add(new KeyBinding
-            {
-                Gesture = KeyGesture.Parse(gesture),
-                [!KeyBinding.CommandProperty] = new Binding(actionPath)
-                {
-                    Converter = new IActionToICommandConverter(),
-                    Source = DataContext
-                }
-            });
-        }
-
-        Bind("Ctrl+W", nameof(DocumentPageCollectionPage.CloseCurrentDocumentPageAction));
-        Bind("Ctrl+S", nameof(DocumentPageCollectionPage.CurrentDocumentSaveDataAction));
-        Bind("F5", nameof(DocumentPageCollectionPage.CurrentDocumentRefreshAction));
-        Bind("Ctrl+N", nameof(DocumentPageCollectionPage.CurrentDocumentCreateNewEntryAction));
-        Bind("Ctrl+Delete", nameof(DocumentPageCollectionPage.CurrentDocumentDeleteEntryAction));
-        Bind("F2", nameof(DocumentPageCollectionPage.CurrentDocumentEditEntryAction));
-        Bind("Ctrl+Shift+F", nameof(DocumentPageCollectionPage.CurrentDocumentToggleFilterVisibleAction));
-        Bind("Ctrl+E", nameof(DocumentPageCollectionPage.CurrentDocumentExportAsExcelSheetAction));
+        AddKeyBinding("Ctrl+W", nameof(DocumentPageCollectionPage.CloseCurrentDocumentPageAction));
+        AddKeyBinding("Ctrl+S", nameof(DocumentPageCollectionPage.CurrentDocumentSaveDataAction));
+        AddKeyBinding("F5", nameof(DocumentPageCollectionPage.CurrentDocumentRefreshAction));
+        AddKeyBinding("Ctrl+N", nameof(DocumentPageCollectionPage.CurrentDocumentCreateNewEntryAction));
+        AddKeyBinding("Ctrl+Delete", nameof(DocumentPageCollectionPage.CurrentDocumentDeleteEntryAction));
+        AddKeyBinding("F2", nameof(DocumentPageCollectionPage.CurrentDocumentEditEntryAction));
+        AddKeyBinding("Ctrl+Shift+F", nameof(DocumentPageCollectionPage.CurrentDocumentToggleFilterVisibleAction));
+        AddKeyBinding("Ctrl+E", nameof(DocumentPageCollectionPage.CurrentDocumentExportAsExcelSheetAction));
     }
 
     private void OnHostDataContextSet()
@@ -179,6 +164,12 @@ public class DocumentPageCollectionWindow : PageWindow
             _hostPage.DetailPages.CollectionChanged -= DetailPages_CollectionChanged;
             _hostPage.PropertyChanged -= HostPage_PropertyChanged;
         }
+
+        if (_ribbonTabs != null)
+            _ribbonTabs.CollectionChanged -= RibbonTabs_CollectionChanged;
+        _ribbonTabs = null;
+
+        _navigationBar?.Show((DataContext as DocumentPageCollectionPage)?.Menu.GetValueOrDefault(NavigationMenuName));
 
         _documentByPage.Clear();
         _documentDock?.VisibleDockables?.Clear();
@@ -191,6 +182,12 @@ public class DocumentPageCollectionWindow : PageWindow
         }
 
         _hostPage = hostPage;
+
+        if (hostPage.Menu.TryGetValue(UIMenu.BaseMenuName, out var baseMenu))
+        {
+            _ribbonTabs = baseMenu.MenuItems;
+            _ribbonTabs.CollectionChanged += RibbonTabs_CollectionChanged;
+        }
 
         foreach (var page in hostPage.DocumentPages)
             AddDocumentTab(page);
@@ -205,6 +202,25 @@ public class DocumentPageCollectionWindow : PageWindow
 
         hostPage.PropertyChanged += HostPage_PropertyChanged;
         SyncActiveDockableFromCurrentDocumentPage();
+    }
+
+    /// <summary>
+    /// The host page adds and removes the selected document page's tabs in its Base menu (and may
+    /// replace its own tab in OnLoading). RibbonMenuBuilder builds a static ribbon, so it is rebuilt
+    /// here. Posted, so that a series of changes leads to one rebuild, after the host page has also
+    /// chosen the selected tab.
+    /// </summary>
+    private void RibbonTabs_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_ribbonRebuildPending)
+            return;
+        _ribbonRebuildPending = true;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _ribbonRebuildPending = false;
+            RebuildRibbon();
+        });
     }
 
     private void DocumentPages_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
